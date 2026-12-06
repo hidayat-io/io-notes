@@ -28,3 +28,18 @@ Tanggal dicatat: 2026-10-08.
   5 backup terbaru (disk 69%).
 - **Dampak:** akan menumpuk lagi dan memenuhi disk.
 - **Arah perbaikan:** tambahkan langkah "sisakan N backup terbaru" ke runbook deploy.
+
+### 4. Halaman login belum menautkan ke `/privacy`
+
+- **Di mana:** layar login di `web/dist/app.js`. Halaman `/privacy` sudah ada (2026-12-06) dan terdaftar di consent screen Google.
+- **Kenyataan:** tidak ada tautan ke `/privacy` yang terlihat di app. Google biasanya meminta tautan itu tampak di halaman utama atau login.
+- **Dampak:** untuk scope dasar (email, profil) belum menjadi syarat, tapi reviewer bisa menanyakannya.
+- **Arah perbaikan:** tambahkan tautan kecil di layar login (perlu bump `?v=` di `index.html` dan `CACHE` di `sw.js`).
+
+### 5. Isi `/privacy` belum menyebut masa simpan dan batas waktu penghapusan
+
+- **Kenyataan:** halaman hanya bilang akun dihapus lewat email, tanpa target waktu, cakupan (Turso, R2, backup), masa simpan Trash, atau region data. Belum ada fakta di repo untuk mengisinya.
+- **Juga belum ada (review independen 2026-12-07):** scope Google yang diminta (`openid`, `email`, `profile`) belum ditulis eksplisit,
+  identitas pengelola, penyedia email reset belum disebut nama (kode memakai Brevo atau SMTP), data yang dipakai alur reset password
+  note terkunci (token disimpan sebagai hash di `note_password_resets`), dan `/privacy/` dengan trailing slash masih 404.
+- **Arah perbaikan:** owner menentukan komitmennya, lalu halaman diperbarui.

@@ -535,6 +535,17 @@ func (a *application) staticFallback(api http.Handler) http.Handler {
 			_, _ = w.Write(page)
 			return
 		}
+		if path == "/privacy" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			page, err := webassets.Dist.ReadFile("dist/privacy.html")
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
+			_, _ = w.Write(page)
+			return
+		}
 		if path == "/" || strings.HasPrefix(path, "/#") {
 			path = "/index.html"
 		}

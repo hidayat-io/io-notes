@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Privacy Policy · io-notes</title>
+<link rel="icon" type="image/png" href="/favicon-io-notes.png">
+<style>
+  :root { color-scheme: light dark; --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --link: #0969da; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #1c1c1e; --fg: #e6e6e6; --muted: #9da7b3; --line: #3a3a3c; --link: #6cb6ff; } }
+  html { background: var(--bg); }
+  body { margin: 0; padding: 32px 16px 64px; background: var(--bg); color: var(--fg); font: 16px/1.65 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; }
+  h1 { font-size: 1.8rem; margin: 0 0 4px; }
+  h2 { font-size: 1.15rem; margin: 32px 0 8px; padding-top: 16px; border-top: 1px solid var(--line); }
+  p, li { margin: 8px 0; }
+  ul { padding-left: 22px; }
+  .meta { color: var(--muted); margin: 0 0 24px; }
+  a { color: var(--link); }
+</style>
+</head>
+<body>
+<main>
+<h1>Privacy Policy</h1>
+<p class="meta">io-notes · https://note.indoomega.my.id · Last updated: 6 December 2026</p>
+
+<p>io-notes is a personal notes app. This page explains what data the app handles when you use it, where that data is kept, and how to ask for it to be removed.</p>
+
+<h2>Information we collect</h2>
+<ul>
+  <li><strong>Google account details.</strong> When you sign in with Google, we receive and store your Google account ID, email address, display name, and profile picture URL. We use them to identify your account. We do not request access to your Gmail, Drive, Contacts, or any other Google service. This information is used only to sign you in and identify your account. It is not shared with anyone else and not used for advertising. The app's use of information received from Google follows the Google API Services User Data Policy, including its Limited Use requirements.</li>
+  <li><strong>Your content.</strong> Notes (title and body), folders, pinned state, note history, attachments you upload, and share links you create.</li>
+  <li><strong>Technical data.</strong> A session cookie that keeps you signed in, and server logs that record only the request route, status code, timing, and response size. The app's own logs do not record IP addresses or note content, and share-link tokens are kept out of them. Cloudflare, which delivers the traffic, can see IP addresses under its own policy.</li>
+</ul>
+
+<h2>How we use it</h2>
+<ul>
+  <li>To sign you in and keep your notes in sync across your devices.</li>
+  <li>To show your notes to people only when you create a read-only share link.</li>
+  <li>To send an email if you use the password reset flow for a locked note.</li>
+</ul>
+<p>We do not sell your data, show advertising, or use your notes for analytics or to train any model.</p>
+
+<h2>Where data is stored</h2>
+<ul>
+  <li><strong>On your device.</strong> The app keeps a local copy of your notes in your browser storage (IndexedDB) so it works offline.</li>
+  <li><strong>On our servers.</strong> Account details, notes, and note history are stored in a managed database (Turso). Note titles and bodies are encrypted at rest with a key held by the server operator. This is not end-to-end encryption: the server can read your notes in order to sync them and to serve share links.</li>
+  <li><strong>Attachments.</strong> Uploaded files are stored in Cloudflare R2 object storage. Traffic reaches the app through Cloudflare.</li>
+</ul>
+
+<h2>Sharing</h2>
+<p>A share link gives read-only access to one note to anyone who has the link. Treat the link like a password. You can stop sharing from the note at any time, and the link stops working immediately.</p>
+
+<h2>Retention and deletion</h2>
+<p>Notes you delete go to Trash first. To have your account and all associated data removed, email the contact address below from the Google account you signed in with, and we will delete it. You can also remove the app's access to your Google account at any time at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</p>
+
+<h2>Third-party services</h2>
+<ul>
+  <li>Google Sign-In, for authentication.</li>
+  <li>Cloudflare, for network delivery and attachment storage.</li>
+  <li>Turso, for database hosting.</li>
+  <li>An email delivery service, used only to send password reset emails.</li>
+</ul>
+
+<h2>Changes</h2>
+<p>If this policy changes, the date at the top of this page will be updated.</p>
+
+<h2>Contact</h2>
+<p>Questions or deletion requests: kopisaathujan&#64;gmail.com</p>
+</main>
+</body>
+</html>
