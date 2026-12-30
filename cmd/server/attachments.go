@@ -32,6 +32,7 @@ const (
 // fake and dev mode can substitute a local directory for R2.
 type objectStore interface {
 	PresignPut(ctx context.Context, key, contentType string, size int64, ttl time.Duration) (string, error)
+	Put(ctx context.Context, key, contentType string, body io.Reader, size int64) error
 	Get(ctx context.Context, key string) (io.ReadCloser, error)
 	Head(ctx context.Context, key string) (int64, error)
 	Delete(ctx context.Context, key string) error
@@ -65,6 +66,17 @@ func (s *r2Store) PresignPut(ctx context.Context, key, contentType string, size 
 		return "", err
 	}
 	return out.URL, nil
+}
+
+func (s *r2Store) Put(ctx context.Context, key, contentType string, body io.Reader, size int64) error {
+	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:        &s.bucket,
+		Key:           &key,
+		ContentType:   &contentType,
+		ContentLength: aws.Int64(size),
+		Body:          body,
+	})
+	return err
 }
 
 func (s *r2Store) Get(ctx context.Context, key string) (io.ReadCloser, error) {
@@ -112,6 +124,31 @@ type localStore struct{ dir string }
 
 func (s *localStore) PresignPut(ctx context.Context, key, contentType string, size int64, ttl time.Duration) (string, error) {
 	return "/api/v1/devblob/" + key + "?op=put&len=" + strconv.FormatInt(size, 10), nil
+}
+
+func (s *localStore) Put(ctx context.Context, key, contentType string, body io.Reader, size int64) error {
+	base := filepath.Join(s.dir, filepath.FromSlash(key))
+	if err := os.MkdirAll(filepath.Dir(base), 0750); err != nil {
+		return err
+	}
+	f, err := os.Create(base)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(f, io.LimitReader(body, size+1))
+	closeErr := f.Close()
+	if err != nil || closeErr != nil || n != size {
+		_ = os.Remove(base)
+		if err != nil {
+			return err
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		return fmt.Errorf("upload size mismatch: got %d want %d", n, size)
+	}
+	_ = os.WriteFile(base+".meta", []byte(contentType), 0640)
+	return nil
 }
 
 func (s *localStore) Get(ctx context.Context, key string) (io.ReadCloser, error) {
@@ -195,10 +232,61 @@ var attachAllowlist = map[string]attachRule{
 	"application/vnd.openxmlformats-officedocument.wordprocessingml.document": {"document", []string{"docx"}},
 	"application/vnd.ms-excel": {"document", []string{"xls"}},
 	"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {"document", []string{"xlsx"}},
-	"text/plain":                   {"document", []string{"txt"}},
+	"text/plain":                   {"document", []string{"txt", "log", "yaml", "yml", "toml", "diff", "patch", "sql", "py", "go", "js", "ts", "sh", "jsonl"}},
 	"text/markdown":                {"document", []string{"md"}},
+	"application/json":             {"document", []string{"json"}},
+	"text/csv":                     {"document", []string{"csv"}},
+	"text/tab-separated-values":    {"document", []string{"tsv"}},
+	"application/xml":              {"document", []string{"xml"}},
 	"application/zip":              {"document", []string{"zip"}},
 	"application/x-zip-compressed": {"document", []string{"zip"}},
+	"application/gzip":             {"document", []string{"gz", "tgz"}},
+}
+
+// canonicalAgentContentType maps an extension to its safe canonical MIME type.
+// Active web formats (.html, .htm, .xhtml, .svg) are deliberately excluded.
+var extCanonicalMIME = map[string]string{
+	"jpg":   "image/jpeg",
+	"jpeg":  "image/jpeg",
+	"png":   "image/png",
+	"webp":  "image/webp",
+	"gif":   "image/gif",
+	"pdf":   "application/pdf",
+	"doc":   "application/msword",
+	"docx":  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	"xls":   "application/vnd.ms-excel",
+	"xlsx":  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+	"txt":   "text/plain",
+	"log":   "text/plain",
+	"yaml":  "text/plain",
+	"yml":   "text/plain",
+	"toml":  "text/plain",
+	"diff":  "text/plain",
+	"patch": "text/plain",
+	"sql":   "text/plain",
+	"py":    "text/plain",
+	"go":    "text/plain",
+	"js":    "text/plain",
+	"ts":    "text/plain",
+	"sh":    "text/plain",
+	"jsonl": "text/plain",
+	"md":    "text/markdown",
+	"json":  "application/json",
+	"csv":   "text/csv",
+	"tsv":   "text/tab-separated-values",
+	"xml":   "application/xml",
+	"zip":   "application/zip",
+	"gz":    "application/gzip",
+	"tgz":   "application/gzip",
+}
+
+func isTextLikeContentType(ct string) bool {
+	switch ct {
+	case "text/plain", "text/markdown", "application/json", "text/csv", "text/tab-separated-values", "application/xml":
+		return true
+	default:
+		return false
+	}
 }
 
 func sanitizeFilename(name string) string {
@@ -245,7 +333,7 @@ func containsString(list []string, v string) bool {
 // built-in viewer.
 func inlinePreviewType(contentType string) bool {
 	switch contentType {
-	case "application/pdf", "text/plain", "text/markdown":
+	case "application/pdf", "text/plain", "text/markdown", "application/json", "text/csv", "text/tab-separated-values", "application/xml":
 		return true
 	default:
 		return false
@@ -485,7 +573,7 @@ func (a *application) downloadAttachment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer body.Close()
-	if contentType == "text/plain" || contentType == "text/markdown" {
+	if isTextLikeContentType(contentType) {
 		w.Header().Set("Content-Type", contentType+"; charset=utf-8")
 	} else {
 		w.Header().Set("Content-Type", contentType)

@@ -23,6 +23,7 @@ type respTap struct {
 	bytes     int
 	errorCode string
 	counts    map[string]int
+	meta      map[string]string
 }
 
 func (t *respTap) WriteHeader(status int) {
@@ -58,6 +59,17 @@ func recordCount(w http.ResponseWriter, key string, n int) {
 	t.counts[key] = n
 }
 
+func recordMeta(w http.ResponseWriter, key, val string) {
+	t, ok := w.(*respTap)
+	if !ok || val == "" {
+		return
+	}
+	if t.meta == nil {
+		t.meta = map[string]string{}
+	}
+	t.meta[key] = val
+}
+
 /* ------------------------------------------------------------ access logs */
 
 var uuidSegment = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -76,8 +88,8 @@ func routeTemplate(path string) string {
 
 func (a *application) accessLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Static asset noise would drown the signal; only the API is worth a line each.
-		if !strings.HasPrefix(r.URL.Path, "/api/") {
+		// Static asset noise would drown the signal; only the API and MCP endpoints are worth a line each.
+		if !strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/mcp" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -102,6 +114,9 @@ func (a *application) accessLog(next http.Handler) http.Handler {
 			fields = append(fields, "error_code", tap.errorCode)
 		}
 		for k, v := range tap.counts {
+			fields = append(fields, k, v)
+		}
+		for k, v := range tap.meta {
 			fields = append(fields, k, v)
 		}
 		a.logger.Info("http_request", fields...)

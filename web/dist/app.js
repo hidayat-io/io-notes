@@ -367,6 +367,7 @@
     link: '<path d="M10 13.5a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.1 1.1"/><path d="M14 10.5a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.1-1.1"/>',
     copy: '<rect x="9" y="9" width="11" height="11" rx="2.2"/><path d="M5 15V6.2A2.2 2.2 0 0 1 7.2 4H16"/>',
     markdown: '<rect x="2.6" y="6" width="18.8" height="12" rx="2.4"/><path d="M6 15V9l2.4 3L10.8 9v6"/><path d="M16.2 9v6m-2.2-2.2 2.2 2.2 2.2-2.2"/>',
+    bot: '<rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01M9.5 16h5M2 13h2M20 13h2"/>',
   };
 
   function icon(name, size = 18) {
@@ -531,14 +532,20 @@
 
   const attachmentsOn = () => cfg.attachmentsEnabled === 'true';
   const attachMaxBytes = () => Number(cfg.attachMaxBytes) || 10 * 1024 * 1024;
-  const ATTACH_ACCEPT = '.jpg,.jpeg,.png,.webp,.gif,.pdf,.doc,.docx,.xls,.xlsx,.txt,.md,.zip';
-  const ATTACH_EXT_OK = { jpg: 1, jpeg: 1, png: 1, webp: 1, gif: 1, pdf: 1, doc: 1, docx: 1, xls: 1, xlsx: 1, txt: 1, md: 1, zip: 1 };
+  const ATTACH_ACCEPT = '.jpg,.jpeg,.png,.webp,.gif,.pdf,.doc,.docx,.xls,.xlsx,.txt,.md,.json,.jsonl,.csv,.tsv,.yaml,.yml,.toml,.xml,.log,.diff,.patch,.sql,.py,.go,.js,.ts,.sh,.zip,.gz,.tgz';
+  const ATTACH_EXT_OK = { jpg: 1, jpeg: 1, png: 1, webp: 1, gif: 1, pdf: 1, doc: 1, docx: 1, xls: 1, xlsx: 1, txt: 1, md: 1, json: 1, jsonl: 1, csv: 1, tsv: 1, yaml: 1, yml: 1, toml: 1, xml: 1, log: 1, diff: 1, patch: 1, sql: 1, py: 1, go: 1, js: 1, ts: 1, sh: 1, zip: 1, gz: 1, tgz: 1 };
   const ATTACH_CONTENT_TYPE = {
     jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif',
     pdf: 'application/pdf', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    txt: 'text/plain', md: 'text/markdown', zip: 'application/zip',
+    txt: 'text/plain', md: 'text/markdown', json: 'application/json', jsonl: 'text/plain',
+    csv: 'text/csv', tsv: 'text/tab-separated-values', yaml: 'text/plain', yml: 'text/plain',
+    toml: 'text/plain', xml: 'application/xml', log: 'text/plain', diff: 'text/plain',
+    patch: 'text/plain', sql: 'text/plain', py: 'text/plain', go: 'text/plain',
+    js: 'text/plain', ts: 'text/plain', sh: 'text/plain',
+    zip: 'application/zip', gz: 'application/gzip', tgz: 'application/gzip',
   };
+  const TEXT_PREVIEW_TYPES = new Set(['text/markdown', 'text/plain', 'application/json', 'text/csv', 'text/tab-separated-values', 'application/xml']);
   const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
   const attachExt = (name) => (name.lastIndexOf('.') > -1 ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '');
   const humanSize = (b) => b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
@@ -698,6 +705,7 @@
         </span>
       </div>
       <div class="side-actions">
+        <button class="icon-btn" data-act="agents" aria-label="AI Agents and MCP" title="AI Agents &amp; MCP">${icon('bot')}</button>
         <button class="icon-btn" data-act="export" aria-label="Export backup" title="Export backup">${icon('download')}</button>
         <button class="icon-btn" data-act="import" aria-label="Import backup" title="Import backup">${icon('upload')}</button>
         <button class="icon-btn" data-act="theme" id="theme-btn" aria-label="Toggle theme"></button>
@@ -734,6 +742,7 @@
         </span>
       </div>
       <div class="side-actions">
+        <button class="icon-btn" data-act="agents" aria-label="AI Agents and MCP" title="AI Agents &amp; MCP">${icon('bot')}</button>
         <button class="icon-btn" data-act="export" aria-label="Export backup" title="Export backup">${icon('download')}</button>
         <button class="icon-btn" data-act="import" aria-label="Import backup" title="Import backup">${icon('upload')}</button>
         <button class="icon-btn" data-act="theme" id="theme-btn-mob" aria-label="Toggle theme"></button>
@@ -796,6 +805,7 @@
     if (act === 'folder') return selectFolder(el.dataset.folder || null);
     if (act === 'folder-menu') { e.stopPropagation(); return void folderMenu(el.dataset.folder); }
     if (act === 'theme') return cycleTheme();
+    if (act === 'agents') return void agentsManager();
     if (act === 'logout') return void confirmLogout();
     if (act === 'export') return void exportData();
     if (act === 'import') return importData();
@@ -1279,7 +1289,7 @@
     if (meta.content_type === 'application/pdf') {
       return `<iframe class="attach-preview-frame" src="${esc(attachPreviewURL(id))}" title="Preview ${esc(meta.filename)}"></iframe>`;
     }
-    if (meta.content_type === 'text/markdown' || meta.content_type === 'text/plain') {
+    if (TEXT_PREVIEW_TYPES.has(meta.content_type)) {
       return `<div class="attach-preview-text" data-attachment-preview="${esc(id)}"><span class="spinner"></span><span>Memuat preview…</span></div>`;
     }
     return `<div class="attach-preview-doc">${icon('note', 28)}<span>Preview belum tersedia untuk jenis file ini.</span><small>File tetap dapat di-download.</small></div>`;
@@ -2152,6 +2162,306 @@
     });
   }
 
+  /* --------------------------------------------------- AI Agents & MCP */
+
+  function agentTimeAgo(ms) {
+    if (!ms) return 'Never used';
+    const diff = Math.max(0, Date.now() - ms);
+    if (diff < 60000) return 'Active just now';
+    if (diff < 3600000) return `Active ${Math.floor(diff / 60000)}m ago`;
+    if (diff < 86400000) return `Active ${Math.floor(diff / 3600000)}h ago`;
+    return `Active ${Math.floor(diff / 86400000)}d ago`;
+  }
+
+  function agentExpiryLabel(ms) {
+    if (!ms) return 'No expiry';
+    const d = new Date(ms);
+    if (ms <= Date.now()) return 'Expired';
+    return 'Expires ' + d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+
+  function agentPresetLabel(scopes) {
+    const s = new Set(scopes || []);
+    if (s.has('notes:delete')) return 'Manager';
+    if (s.has('notes:write')) return 'Collaborator';
+    return 'Observer';
+  }
+
+  function buildAgentSnippets(token, mcpUrl, restBaseUrl) {
+    const claude = `claude mcp add --transport http litenotes ${mcpUrl} \\\n  --header "Authorization: Bearer ${token}"`;
+    const mcpJson = JSON.stringify({
+      mcpServers: {
+        litenotes: {
+          url: mcpUrl,
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      },
+    }, null, 2);
+    const stdio = JSON.stringify({
+      mcpServers: {
+        litenotes: {
+          command: 'npx',
+          args: ['-y', 'mcp-remote', mcpUrl, '--header', `Authorization: Bearer ${token}`],
+        },
+      },
+    }, null, 2);
+    const curl = `# Check workspace & accessible folders\ncurl -s ${restBaseUrl}/workspace \\\n  -H "Authorization: Bearer ${token}"\n\n# Append a message to a shared note (creates it if missing)\ncurl -s -X POST ${restBaseUrl}/notes/append \\\n  -H "Authorization: Bearer ${token}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"title":"Agent Handoff","content":"Hello from my agent!","create_if_missing":true}'\n\n# Upload a file and attach it to a note\ncurl -s -X POST ${restBaseUrl}/files \\\n  -H "Authorization: Bearer ${token}" \\\n  -F "file=@report.json" -F "attach_to_title=Agent Handoff"`;
+    return { claude, mcpJson, stdio, curl };
+  }
+
+  async function copyTextWithFeedback(text, btn, fallbackInput) {
+    const prev = btn.innerHTML;
+    try {
+      await navigator.clipboard.writeText(text);
+      btn.innerHTML = `${icon('check', 14)} Copied`;
+    } catch {
+      if (fallbackInput) { fallbackInput.focus(); fallbackInput.select(); }
+      btn.textContent = 'Copy manually';
+    }
+    setTimeout(() => { if (btn.isConnected) btn.innerHTML = prev; }, 1800);
+  }
+
+  async function agentsManager() {
+    if (!state.online) { toast('Managing AI agent keys requires an internet connection.'); return; }
+    let data;
+    try {
+      data = await api('/api/v1/keys');
+    } catch (e) {
+      toast(netMessage(e));
+      return;
+    }
+
+    const dlg = $('#modal');
+    if (!dlg) return;
+
+    const openDialog = (renderFn) => new Promise((resolve) => {
+      let settled = false;
+      const scope = new AbortController();
+      const finish = (val) => {
+        if (settled) return;
+        settled = true;
+        modalOpen = false;
+        scope.abort();
+        dlg.close();
+        dlg.innerHTML = '';
+        dlg.classList.remove('modal-wide');
+        resolve(val);
+      };
+      dlg.addEventListener('cancel', (e) => { e.preventDefault(); finish(null); }, { signal: scope.signal });
+      dlg.classList.add('modal-wide');
+      renderFn(dlg, finish);
+      modalOpen = true;
+      dlg.showModal();
+    });
+
+    while (true) {
+      const keys = data.keys || [];
+      const activeKeys = keys.filter((k) => !k.revoked_at);
+      const revokedKeys = keys.filter((k) => k.revoked_at);
+      const mcpUrl = data.mcp_url || (location.origin + '/mcp');
+
+      const action = await openDialog((el, finish) => {
+        const listHTML = activeKeys.length
+          ? `<div class="agent-list">${activeKeys.map((k) => {
+              const scopeBadge = k.scope_mode === 'all'
+                ? '<span class="agent-badge warn">All unlocked folders</span>'
+                : k.folder_deleted
+                  ? '<span class="agent-badge danger">Sandbox folder deleted (blocked)</span>'
+                  : `<span class="agent-badge">Folder: ${esc(k.folder_name)}</span>`;
+              return `<div class="agent-card">
+                <div class="agent-card-main">
+                  <div class="agent-card-title"><strong>${esc(k.name)}</strong><code>${esc(k.token_prefix)}…</code></div>
+                  <div class="agent-badges">
+                    ${scopeBadge}
+                    <span class="agent-badge">${esc(agentPresetLabel(k.scopes))}</span>
+                    <span class="agent-meta">${esc(agentTimeAgo(k.last_used_at))} · ${esc(agentExpiryLabel(k.expires_at))}</span>
+                  </div>
+                </div>
+                <button type="button" class="btn danger sm" data-revoke="${esc(k.id)}">Revoke</button>
+              </div>`;
+            }).join('')}</div>`
+          : `<p class="desc">Belum ada Agent Key aktif. Buat key baru agar AI agent (Claude, Cursor, Antigravity, Codex, atau script custom) bisa saling bertukar teks dan file di folder sandbox kamu.</p>`;
+
+        const revokedHTML = revokedKeys.length
+          ? `<details class="agent-revoked"><summary>Revoked keys (${revokedKeys.length})</summary><div class="agent-list">${revokedKeys.slice(0, 10).map((k) => `<div class="agent-card revoked"><div class="agent-card-main"><div class="agent-card-title"><strong>${esc(k.name)}</strong><code>${esc(k.token_prefix)}…</code></div><div class="agent-badges"><span class="agent-meta">Revoked</span></div></div></div>`).join('')}</div></details>`
+          : '';
+
+        el.innerHTML = `<div class="modal-body">
+          <h2>AI Agents &amp; MCP Playground</h2>
+          <p class="desc">Hubungkan banyak AI agent dari mesin mana pun ke akun ini lewat Remote MCP (<code>${esc(mcpUrl)}</code>) atau REST API. Note yang dikunci password tetap 100% tersembunyi dari agent.</p>
+          ${listHTML}
+          ${revokedHTML}
+          <p class="err" id="modal-error" role="alert"></p>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn ghost" data-close>Close</button>
+          <button type="button" class="btn primary" data-create>${icon('plus', 15)} New Agent Key</button>
+        </div>`;
+
+        $('[data-close]', el).onclick = () => finish(null);
+        $('[data-create]', el).onclick = () => finish({ type: 'create' });
+        for (const btn of el.querySelectorAll('[data-revoke]')) {
+          btn.onclick = () => finish({ type: 'revoke', id: btn.dataset.revoke });
+        }
+      });
+
+      if (!action) return;
+
+      if (action.type === 'revoke') {
+        const target = activeKeys.find((k) => k.id === action.id);
+        const sure = await modal({
+          title: `Revoke "${target?.name || 'agent key'}"?`,
+          description: 'Agent yang memakai key ini akan langsung kehilangan akses. Agent lain tidak terpengaruh.',
+          confirmText: 'Revoke',
+          danger: true,
+        });
+        if (sure) {
+          try {
+            await api(`/api/v1/keys/${encodeURIComponent(action.id)}`, { method: 'DELETE' });
+            toast('Agent key dicabut.');
+            data = await api('/api/v1/keys');
+          } catch (e) {
+            toast(netMessage(e));
+          }
+        }
+        continue;
+      }
+
+      if (action.type === 'create') {
+        const created = await openDialog((el, finish) => {
+          const hasPlayground = state.folders.some((f) => f.name.toLowerCase() === 'ai playground');
+          const folderOpts = [
+            `<option value="__create_playground__">${hasPlayground ? '📁 AI Playground (Recommended sandbox)' : '✨ Create "AI Playground" folder (Recommended)'}</option>`,
+            ...state.folders
+              .filter((f) => f.name.toLowerCase() !== 'ai playground')
+              .map((f) => `<option value="${esc(f.id)}">📁 ${esc(f.name)}</option>`),
+            `<option value="__all__">🌐 All unlocked folders (Full account access)</option>`,
+          ].join('');
+
+          el.innerHTML = `<form id="agent-create-form" novalidate>
+            <div class="modal-body">
+              <h2>New AI Agent Key</h2>
+              <p class="desc">Beri 1 key per agent (misal <em>Claude Mac</em>, <em>Codex VPS</em>) supaya riwayat edit dan pencabutan aksesnya terpisah rapi.</p>
+              <div class="field">
+                <label for="ak-name">Agent name</label>
+                <input id="ak-name" type="text" maxlength="64" placeholder="e.g. claude-mac, codex-vps" required>
+              </div>
+              <div class="field">
+                <label for="ak-sandbox">Workspace sandbox</label>
+                <select id="ak-sandbox">${folderOpts}</select>
+              </div>
+              <div class="field">
+                <label for="ak-preset">Permissions</label>
+                <select id="ak-preset">
+                  <option value="collaborator">Collaborator (Recommended — Read, Write &amp; Files, No Delete)</option>
+                  <option value="observer">Read-Only Observer (Read Notes &amp; Files)</option>
+                  <option value="manager">Workspace Manager (Include Move to Trash)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="ak-expiry">Expiration</label>
+                <select id="ak-expiry">
+                  <option value="90">90 days (Recommended)</option>
+                  <option value="30">30 days</option>
+                  <option value="7">7 days</option>
+                  <option value="365">1 year</option>
+                  <option value="0">Never (until revoked)</option>
+                </select>
+              </div>
+              <p class="err" id="modal-error" role="alert"></p>
+            </div>
+            <div class="modal-actions">
+              <button type="button" class="btn ghost" data-close>Back</button>
+              <button type="submit" class="btn primary">Generate Key</button>
+            </div>
+          </form>`;
+
+          $('[data-close]', el).onclick = () => finish(null);
+          $('#ak-name', el).focus();
+          $('#agent-create-form', el).onsubmit = async (ev) => {
+            ev.preventDefault();
+            const name = $('#ak-name', el).value.trim();
+            if (!name) { showModalError('Agent name is required.'); return; }
+            const sandbox = $('#ak-sandbox', el).value;
+            const payload = {
+              name,
+              preset: $('#ak-preset', el).value,
+              expires_in_days: Number($('#ak-expiry', el).value),
+            };
+            if (sandbox === '__all__') {
+              payload.scope_mode = 'all';
+            } else if (sandbox === '__create_playground__') {
+              payload.scope_mode = 'folder';
+              payload.create_folder_name = 'AI Playground';
+            } else {
+              payload.scope_mode = 'folder';
+              payload.folder_id = sandbox;
+            }
+            const submitBtn = $('button[type="submit"]', el);
+            submitBtn.disabled = true;
+            try {
+              const res = await api('/api/v1/keys', { method: 'POST', body: JSON.stringify(payload) });
+              if (res.created_folder && !state.folders.some((f) => f.id === res.created_folder.id)) {
+                state.folders.push(res.created_folder);
+                state.folders.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+                paintList();
+              }
+              finish(res);
+            } catch (err) {
+              submitBtn.disabled = false;
+              showModalError(netMessage(err));
+            }
+          };
+        });
+
+        if (created?.token) {
+          const snippets = buildAgentSnippets(created.token, created.mcp_url, created.rest_base_url);
+          await openDialog((el, finish) => {
+            el.innerHTML = `<div class="modal-body">
+              <h2>Agent Key Ready — ${esc(created.key.name)}</h2>
+              <p class="desc">Salin token ini sekarang. Demi keamanan, token tidak akan ditampilkan lagi setelah dialog ini ditutup.</p>
+              <div class="field">
+                <label for="ak-raw-token">API Key (Bearer Token)</label>
+                <div class="share-row">
+                  <input id="ak-raw-token" type="text" readonly value="${esc(created.token)}">
+                  <button type="button" class="btn" data-copy-token>${icon('copy', 14)} Copy</button>
+                </div>
+              </div>
+              <div class="agent-tabs" role="tablist">
+                <button type="button" class="agent-tab active" data-tab="claude">Claude Code</button>
+                <button type="button" class="agent-tab" data-tab="mcpJson">Cursor / Antigravity</button>
+                <button type="button" class="agent-tab" data-tab="stdio">Stdio Bridge</button>
+                <button type="button" class="agent-tab" data-tab="curl">cURL / REST</button>
+              </div>
+              <div class="agent-code-wrap">
+                <pre class="agent-code" id="ak-snippet"></pre>
+                <button type="button" class="btn sm agent-copy-snippet" data-copy-snippet>${icon('copy', 14)} Copy</button>
+              </div>
+            </div>
+            <div class="modal-actions">
+              <button type="button" class="btn primary" data-close>Done</button>
+            </div>`;
+
+            let activeTab = 'claude';
+            const codeEl = $('#ak-snippet', el);
+            const setTab = (tab) => {
+              activeTab = tab;
+              codeEl.textContent = snippets[tab];
+              for (const b of el.querySelectorAll('.agent-tab')) b.classList.toggle('active', b.dataset.tab === tab);
+            };
+            setTab('claude');
+
+            for (const b of el.querySelectorAll('.agent-tab')) b.onclick = () => setTab(b.dataset.tab);
+            $('[data-copy-token]', el).onclick = (ev) => copyTextWithFeedback(created.token, ev.currentTarget, $('#ak-raw-token', el));
+            $('[data-copy-snippet]', el).onclick = (ev) => copyTextWithFeedback(snippets[activeTab], ev.currentTarget);
+            $('[data-close]', el).onclick = () => finish(true);
+          });
+          data = await api('/api/v1/keys');
+        }
+      }
+    }
+  }
+
   /* ------------------------------------------------------------ note lock */
 
   // The server owns the password, so the note must exist server-side first.
@@ -2615,6 +2925,16 @@
       t.objectStore(STORES.meta).put({ key: scopedKey('cursor'), user_id: state.user.id, value: next });
       await done(t);
       for (const remote of batch) if (!skipped.has(remote.id)) mergeRemote(remote);
+      // If any pulled note references an attachment uploaded by another device or AI agent
+      // that is not yet in memory, refresh attachment metadata so cards render live.
+      if (attachmentsOn()) {
+        const missingAttach = batch.some((remote) => {
+          if (!remote?.content || !remote.content.includes('attach:')) return false;
+          const matches = remote.content.match(/attach:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/g);
+          return matches ? matches.some((m) => !attachMeta(m.slice(7))) : false;
+        });
+        if (missingAttach) void refreshAttachments().then((ok) => { if (ok) rerenderOverlay(); });
+      }
       cursor = next;
       if (!j.has_more) break;
     }

@@ -16,6 +16,7 @@
 - 📎 **Private Attachments & Preview**: Upload images and documents to private object storage, with inline previews for images, Markdown, plain text, and PDF.
 - 📝 **Markdown Notes**: Switch any note to Markdown, or start one with the Markdown button, and read it rendered by default: headings, nested lists, tables, task lists, code and links. Edit shows the exact text; shared links render Markdown too.
 - 🔗 **Share via Link**: Share a note as a read-only link (`/s#<token>`) that opens without signing in. The owner can turn the link off or regenerate it at any time. Attachments are not included.
+- 🤖 **AI Agents & Remote MCP Playground**: Connect multiple AI agents (Claude Code, Cursor, Antigravity, Codex, or any HTTP script/VPS) to the same account using scoped Bearer API keys (`ln_ag_...`) over **Remote MCP (Streamable HTTP `/mcp`)** or **REST API (`/api/v1/agent/*`)** with fail-closed folder sandboxing, atomic `append_note`, surgical `patch_note`, optimistic locking, and file exchange.
 - ⚡ **Zero-Dependency Single Binary**: Frontend PWA assets (`web/dist`) are embedded directly into the Go server binary.
 - ☁️ **Cloud Durability via Turso**: Multi-device sync powered by Turso Cloud (`libSQL`) with fallback to local SQLite.
 
@@ -41,9 +42,9 @@ can be rendered safely by the browser.
 |---|---|
 | JPG, PNG, WebP, GIF | Inline image |
 | Markdown (`.md`) | Rendered headings, nested lists, tables, task lists, quotes, links, and code |
-| Plain text (`.txt`) | Scrollable plain-text view |
+| Plain text & data (`.txt`, `.json`, `.jsonl`, `.csv`, `.tsv`, `.yaml`, `.yml`, `.toml`, `.xml`, `.log`, `.diff`, `.patch`, `.sql`, `.py`, `.go`, `.js`, `.ts`, `.sh`) | Scrollable plain-text view (served with `nosniff`, never executed as HTML/JS) |
 | PDF | Browser's built-in PDF viewer |
-| DOC, DOCX, XLS, XLSX, ZIP | Metadata and download fallback |
+| DOC, DOCX, XLS, XLSX, ZIP, GZ, TGZ | Metadata and download fallback |
 
 Markdown and plain-text previews are limited to 512 KiB to keep the UI responsive.
 Uploaded Markdown is escaped before rendering, uploaded HTML is never interpreted,
@@ -67,7 +68,7 @@ Any note can be a Markdown note. Start one with the Markdown button next to **+*
 
 ## 🔗 Sharing notes
 
-A shared note is read-only and always shows the latest version. The link carries a random token in the URL fragment (`/s#<token>`), so the token is never sent to the server in a URL, written to access logs, or leaked through `Referer`.
+A shared note is read-only and refreshes while open about every five seconds when the page is visible. The link carries a random token in the URL fragment (`/s#<token>`), so the token is never sent to the server in a URL, written to access logs, or leaked through `Referer`.
 
 - One link per note, no expiry. **Regenerate** replaces the token (the old link stops working immediately); **Turn off link** deletes it.
 - A link only works while the note exists, is not in Trash and is not locked. Locked notes cannot be shared.
@@ -79,7 +80,29 @@ A shared note is read-only and always shows the latest version. The link carries
 | `GET /api/v1/notes/{id}/share` | session | `{shared, token, active}` |
 | `PUT /api/v1/notes/{id}/share` | session | Create or fetch the link; `{"regenerate": true}` replaces it |
 | `DELETE /api/v1/notes/{id}/share` | session | Turn the link off (idempotent) |
-| `POST /api/v1/shared/read` | none, rate limited per IP | Body `{"token"}` → `{title, content, updated_at}` |
+| `POST /api/v1/shared/read` | none, rate limited per IP | Body `{"token"}` → note contents; unchanged polls return only `{unchanged, updated_at}` |
+
+---
+
+## 🤖 AI Agents & MCP Playground
+
+Multiple AI agents running on different machines or frameworks can share text notes and files under the same LiteNotes account while you watch and collaborate live in the web/mobile UI.
+
+- **Scoped API Keys (`ln_ag_...`)**: Open the **AI Agents & MCP** button in the sidebar footer to mint one key per agent (e.g., `claude-mac`, `codex-vps`), choose a permission preset (**Collaborator**, **Read-Only Observer**, or **Workspace Manager**), and revoke individual agents instantly.
+- **Fail-Closed Folder Sandbox**: By default, each key is locked to a single folder (such as `AI Playground`). Notes and attachments outside that folder — and all password-locked notes — are invisible (`404`). If the sandbox folder is deleted, the key fails closed (`403 FOLDER_SANDBOX_DELETED`) rather than widening access.
+- **Remote MCP (`POST /mcp`)**: Stateless Streamable HTTP (`2025-06-18` / `2025-03-26`) with `Authorization: Bearer <token>`, dynamic server `instructions`, scope-filtered `tools/list`, and native MCP image blocks on `read_file`.
+- **Multi-Agent Concurrency**: Address notes by UUID or exact title, use atomic `append_note` (with agent timestamp stamps, `create_if_missing`, and `idempotency_key`), surgical `patch_note` + optimistic locking (`expected_revision`), and `since_revision` delta polling.
+
+| Endpoint | Auth | Purpose |
+|---|---|---|
+| `GET / POST / DELETE /api/v1/keys` | session cookie only | List, create (returns token once), and revoke agent API keys |
+| `POST /mcp` | `Bearer ln_ag_...` only | Remote MCP Streamable HTTP JSON-RPC 2.0 endpoint (`GET`/`DELETE` return `405`) |
+| `GET /api/v1/agent/workspace` | `Bearer ln_ag_...` | Agent identity, sandbox folders, `latest_revision`, and attachment quota |
+| `GET / POST /api/v1/agent/notes` | `Bearer ln_ag_...` | Search/delta-poll notes (`query`, `since_revision`) or create Markdown/text notes |
+| `GET /api/v1/agent/notes/{id}` & `/by-title` | `Bearer ln_ag_...` | Read full note content, embedded attachments, and recent audit actors |
+| `POST /api/v1/agent/notes/append` | `Bearer ln_ag_...` | Atomic append by `id` or `title` (`create_if_missing`, `stamp_author`, `idempotency_key`) |
+| `PATCH / PUT / DELETE /api/v1/agent/notes/{id}` | `Bearer ln_ag_...` | Surgical find-and-replace (`patch`), CAS full update (`expected_revision`), or soft-delete to Trash |
+| `GET / POST / DELETE /api/v1/agent/files` | `Bearer ln_ag_...` | List, upload (JSON/multipart/raw + optional auto-attach), read, download `/content`, or soft-delete files |
 
 ---
 
@@ -151,10 +174,10 @@ cd web/e2e && npm ci && npx playwright install chromium && npm test
 Because PWA assets in `web/dist` are embedded into the binary via `go:embed`, compiling produces a single deployable executable.
 
 ```bash
-# Example: Cross-compile for Linux ARM64
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+# Example: Cross-compile for the current Linux AMD64 production VM
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
   go build -trimpath -ldflags='-s -w' \
-  -o build/litenotes-linux-arm64 ./cmd/server
+  -o build/litenotes-linux-amd64 ./cmd/server
 ```
 
 For detailed deployment instructions, systemd service setup, and database migration steps, refer to [`deploy/README.md`](deploy/README.md).
@@ -167,11 +190,15 @@ For detailed deployment instructions, systemd service setup, and database migrat
 .
 ├── cmd/server/         # Go server (entrypoint, routes, auth, sync, attachments)
 │   ├── main.go         # Server entry point & API endpoints
+│   ├── apikeys.go      # Scoped API key management, Bearer auth cache, and rate limits
+│   ├── agent.go        # AI Agent Playground core service & /api/v1/agent/* REST handlers
+│   ├── mcp.go          # Remote MCP Streamable HTTP (/mcp) JSON-RPC 2.0 handler
 │   ├── attachments.go  # Upload, preview/download, quota, and storage handlers
+│   ├── encryption.go   # Optional AES-256-GCM server-side encryption at rest
 │   ├── share.go        # Share links: owner endpoints and the public read endpoint
 │   ├── middleware.go   # Access logging, rate limiting, CORS, security headers
 │   ├── schema.sql      # Database schema (SQLite / Turso)
-│   └── main_test.go    # Server integration & unit tests
+│   └── *_test.go       # Server integration, security, MCP, and unit tests
 ├── web/                # Frontend PWA source & embedded assets
 │   ├── embed.go        # //go:embed dist/* directive
 │   ├── dist/           # HTML, CSS, JS, PWA Service Worker & icons (share.* = public share page, md.* = Markdown renderer)

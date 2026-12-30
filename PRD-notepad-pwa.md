@@ -1553,6 +1553,8 @@ Referensi digunakan untuk detail integrasi yang dapat berubah. Pada saat eksekus
 
 ## 27. Deployment Papandayan Public — ARM64 Low Memory
 
+> Catatan: bagian ini riwayat deployment awal. Production sudah dipindah ke `gcp-ijen` (`linux/amd64`, tunnel sendiri `litenotes-gcp`); lihat `deploy/README.md` untuk kondisi saat ini.
+
 Deployment target awal adalah host `papandayan-public`:
 
 - Arsitektur: `aarch64/ARM64`.

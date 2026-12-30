@@ -27,6 +27,19 @@ func newFakeStore() *fakeStore { return &fakeStore{objs: map[string][]byte{}} }
 func (f *fakeStore) PresignPut(ctx context.Context, key, contentType string, size int64, ttl time.Duration) (string, error) {
 	return "fake://put/" + key, nil
 }
+func (f *fakeStore) Put(ctx context.Context, key, contentType string, body io.Reader, size int64) error {
+	b, err := io.ReadAll(io.LimitReader(body, size+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(b)) != size {
+		return errors.New("size mismatch")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.objs[key] = b
+	return nil
+}
 func (f *fakeStore) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -132,6 +132,13 @@ func main() {
 	}
 
 	app := newApplication(cfg, db, logger, store)
+	encryptionCtx, cancelEncryption := context.WithTimeout(context.Background(), 2*time.Minute)
+	app.noteCipher, err = initNoteCipher(encryptionCtx, db, os.Getenv("NOTE_ENCRYPTION_KEY"))
+	cancelEncryption()
+	if err != nil {
+		logger.Error("note_encryption_init_failed", "error", err)
+		os.Exit(1)
+	}
 	if err := app.sweepAttachments(context.Background()); err != nil {
 		logger.Warn("attachment_sweep_failed", "error", err)
 	}
@@ -265,7 +272,7 @@ func isRemoteDatabaseURL(raw string) bool {
 }
 
 // schemaVersion tracks cmd/server/schema.sql; bump it whenever the schema changes.
-const schemaVersion = 2
+const schemaVersion = 3
 
 func readEmbeddedIndex() ([]byte, error) { return webassets.Dist.ReadFile("dist/index.html") }
 
@@ -367,11 +374,18 @@ func migrate(db *sql.DB) error {
 		"ALTER TABLE notes ADD COLUMN folder_id TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE notes ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE notes ADD COLUMN format TEXT NOT NULL DEFAULT 'text'",
+		"ALTER TABLE note_audit ADD COLUMN actor TEXT NOT NULL DEFAULT 'user'",
+		"ALTER TABLE attachments ADD COLUMN folder_id TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE attachments ADD COLUMN api_key_id TEXT NOT NULL DEFAULT ''",
 	} {
 		if err := execIgnoreDuplicateColumn(db, alter); err != nil {
 			return err
 		}
 	}
+	if _, err = db.Exec("CREATE INDEX IF NOT EXISTS idx_attachments_user_folder ON attachments(user_id,folder_id,deleted_at)"); err != nil {
+		return err
+	}
+	_, _ = db.Exec("DELETE FROM agent_idempotency WHERE created_at < ?", time.Now().Add(-idempotencyTTL).UnixMilli())
 	_, err = db.Exec("DELETE FROM note_audit WHERE created_at < ?", time.Now().Add(-auditRetention).UnixMilli())
 	return err
 }
@@ -417,6 +431,7 @@ func splitSQLStatements(src string) []string {
 }
 
 type application struct {
+	noteCipher    noteCipher
 	cfg           config
 	db            *sql.DB
 	logger        *slog.Logger
@@ -424,14 +439,22 @@ type application struct {
 	swJS          []byte
 	store         objectStore
 	attachEnabled bool
+	keyCache      *keyAuthCache
 
-	loginLimit     *limiter
-	pushLimit      *limiter
-	pullLimit      *limiter
-	uploadLimit    *limiter
-	downloadLimit  *limiter
-	shareLimit     *limiter
-	shareReadLimit *limiter
+	loginLimit           *limiter
+	pushLimit            *limiter
+	pullLimit            *limiter
+	uploadLimit          *limiter
+	downloadLimit        *limiter
+	shareLimit           *limiter
+	shareReadLimit       *limiter
+	agentAuthFailLimit   *limiter
+	agentReadLimit       *limiter
+	agentUserReadLimit   *limiter
+	agentWriteLimit      *limiter
+	agentUserWriteLimit  *limiter
+	agentUploadLimit     *limiter
+	agentUserUploadLimit *limiter
 }
 
 // newApplication wires the derived state (CSP hashes, rate limiters) that both
@@ -439,19 +462,27 @@ type application struct {
 func newApplication(cfg config, db *sql.DB, logger *slog.Logger, store objectStore) *application {
 	indexHTML, _ := readEmbeddedIndex()
 	a := &application{
-		cfg:            cfg,
-		db:             db,
-		logger:         logger,
-		csp:            cspFor(indexHTML, cfg),
-		store:          store,
-		attachEnabled:  store != nil,
-		loginLimit:     newLimiter(10, 20), // PRD 14.3
-		pushLimit:      newLimiter(30, 60), // burst covers a reconnect flush
-		pullLimit:      newLimiter(120, 180),
-		uploadLimit:    newLimiter(10, 20),
-		downloadLimit:  newLimiter(60, 90),
-		shareLimit:     newLimiter(30, 30), // owner endpoints; opening the share dialog is a single GET
-		shareReadLimit: newLimiter(60, 30), // public reads, per IP
+		cfg:                  cfg,
+		db:                   db,
+		logger:               logger,
+		csp:                  cspFor(indexHTML, cfg),
+		store:                store,
+		attachEnabled:        store != nil,
+		keyCache:             newKeyAuthCache(),
+		loginLimit:           newLimiter(10, 20), // PRD 14.3
+		pushLimit:            newLimiter(30, 60), // burst covers a reconnect flush
+		pullLimit:            newLimiter(120, 180),
+		uploadLimit:          newLimiter(10, 20),
+		downloadLimit:        newLimiter(60, 90),
+		shareLimit:           newLimiter(30, 30), // owner endpoints; opening the share dialog is a single GET
+		shareReadLimit:       newLimiter(60, 30), // public reads, per IP
+		agentAuthFailLimit:   newLimiter(20, 30), // per-IP brute-force guard for Bearer auth
+		agentReadLimit:       newLimiter(120, 180),
+		agentUserReadLimit:   newLimiter(240, 360),
+		agentWriteLimit:      newLimiter(60, 90),
+		agentUserWriteLimit:  newLimiter(120, 180),
+		agentUploadLimit:     newLimiter(15, 25),
+		agentUserUploadLimit: newLimiter(30, 50),
 	}
 	// The local view of config.js keeps AUTH_MODE as configured, so a dev/google
 	// switch changes the fingerprint too.
@@ -502,6 +533,31 @@ func (a *application) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/attachments", a.withAuth(a.byUser(a.downloadLimit, a.listAttachments)))
 	mux.HandleFunc("GET /api/v1/attachments/{id}/download", a.withAuth(a.byUser(a.downloadLimit, a.downloadAttachment)))
 	mux.HandleFunc("DELETE /api/v1/attachments/{id}", a.withAuth(a.byUser(a.uploadLimit, a.deleteAttachment)))
+	// Cookie-only API key management (agents cannot mint or revoke keys).
+	mux.HandleFunc("GET /api/v1/keys", a.withAuth(a.listAPIKeys))
+	mux.HandleFunc("POST /api/v1/keys", a.withAuth(a.byUser(a.shareLimit, a.createAPIKey)))
+	mux.HandleFunc("DELETE /api/v1/keys/{id}", a.withAuth(a.revokeAPIKey))
+	// Bearer-only Agent Playground REST API (cookies are ignored -> zero CSRF).
+	mux.HandleFunc("GET /api/v1/agent/workspace", a.withAgentAuth(a.agentReadLimit, a.agentUserReadLimit, []string{scopeNotesRead}, a.handleAgentWorkspace))
+	mux.HandleFunc("POST /api/v1/agent/folders", a.withAgentAuth(a.agentWriteLimit, a.agentUserWriteLimit, []string{scopeNotesWrite}, a.handleAgentCreateFolder))
+	mux.HandleFunc("GET /api/v1/agent/notes", a.withAgentAuth(a.agentReadLimit, a.agentUserReadLimit, []string{scopeNotesRead}, a.handleAgentListNotes))
+	mux.HandleFunc("GET /api/v1/agent/notes/by-title", a.withAgentAuth(a.agentReadLimit, a.agentUserReadLimit, []string{scopeNotesRead}, a.handleAgentReadNote))
+	mux.HandleFunc("GET /api/v1/agent/notes/{id}", a.withAgentAuth(a.agentReadLimit, a.agentUserReadLimit, []string{scopeNotesRead}, a.handleAgentReadNote))
+	mux.HandleFunc("POST /api/v1/agent/notes", a.withAgentAuth(a.agentWriteLimit, a.agentUserWriteLimit, []string{scopeNotesWrite}, a.handleAgentCreateNote))
+	mux.HandleFunc("POST /api/v1/agent/notes/append", a.withAgentAuth(a.agentWriteLimit, a.agentUserWriteLimit, []string{scopeNotesWrite}, a.handleAgentAppendNote))
+	mux.HandleFunc("POST /api/v1/agent/notes/{id}/append", a.withAgentAuth(a.agentWriteLimit, a.agentUserWriteLimit, []string{scopeNotesWrite}, a.handleAgentAppendNote))
+	mux.HandleFunc("PATCH /api/v1/agent/notes/{id}", a.withAgentAuth(a.agentWriteLimit, a.agentUserWriteLimit, []string{scopeNotesWrite}, a.handleAgentPatchNote))
+	mux.HandleFunc("PUT /api/v1/agent/notes/{id}", a.withAgentAuth(a.agentWriteLimit, a.agentUserWriteLimit, []string{scopeNotesWrite}, a.handleAgentUpdateNote))
+	mux.HandleFunc("DELETE /api/v1/agent/notes/{id}", a.withAgentAuth(a.agentWriteLimit, a.agentUserWriteLimit, []string{scopeNotesDelete}, a.handleAgentDeleteNote))
+	mux.HandleFunc("GET /api/v1/agent/files", a.withAgentAuth(a.agentReadLimit, a.agentUserReadLimit, []string{scopeFilesRead}, a.handleAgentListFiles))
+	mux.HandleFunc("POST /api/v1/agent/files", a.withAgentAuth(a.agentUploadLimit, a.agentUserUploadLimit, []string{scopeFilesWrite}, a.handleAgentUploadFile))
+	mux.HandleFunc("GET /api/v1/agent/files/{id}", a.withAgentAuth(a.agentReadLimit, a.agentUserReadLimit, []string{scopeFilesRead}, a.handleAgentReadFileMeta))
+	mux.HandleFunc("GET /api/v1/agent/files/{id}/content", a.withAgentAuth(a.agentReadLimit, a.agentUserReadLimit, []string{scopeFilesRead}, a.handleAgentDownloadFile))
+	mux.HandleFunc("DELETE /api/v1/agent/files/{id}", a.withAgentAuth(a.agentWriteLimit, a.agentUserWriteLimit, []string{scopeFilesWrite, scopeNotesDelete}, a.handleAgentDeleteFile))
+	// Remote MCP Streamable HTTP endpoint (Bearer-only).
+	mux.HandleFunc("POST /mcp", a.withAgentAuth(a.agentReadLimit, a.agentUserReadLimit, nil, a.handleMCP))
+	mux.HandleFunc("GET /mcp", a.handleMCPMethodNotAllowed)
+	mux.HandleFunc("DELETE /mcp", a.handleMCPMethodNotAllowed)
 	if _, isLocal := a.store.(*localStore); isLocal {
 		mux.HandleFunc("/api/v1/devblob/{key...}", a.withAuth(a.devBlob))
 	}
@@ -510,7 +566,7 @@ func (a *application) routes() http.Handler {
 
 func (a *application) staticFallback(api http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || r.URL.Path == "/config.js" {
+		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/mcp" || r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || r.URL.Path == "/config.js" {
 			api.ServeHTTP(w, r)
 			return
 		}
@@ -592,6 +648,22 @@ func (a *application) security(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		isAgentRoute := r.URL.Path == "/mcp" || strings.HasPrefix(r.URL.Path, "/api/v1/agent/")
+		if isAgentRoute {
+			// Bearer-only routes ignore session cookies completely (zero CSRF risk), so
+			// cross-origin MCP clients and web-based agents are safe to allow.
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, Idempotency-Key, X-Filename")
+			w.Header().Set("Access-Control-Expose-Headers", "X-Request-Id, Mcp-Session-Id, Retry-After")
+			w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 		w.Header().Set("Content-Security-Policy", a.csp)
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.URL.Path != "/healthz" {
@@ -1033,7 +1105,7 @@ func (a *application) push(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, status, code, msg)
 			return
 		}
-		current, found, err := getNote(r.Context(), tx, u.ID, m.Note.ID)
+		current, found, err := a.getNote(r.Context(), tx, u.ID, m.Note.ID)
 		if err != nil {
 			jsonError(w, 500, "INTERNAL_ERROR", "gagal membaca note")
 			return
@@ -1072,13 +1144,18 @@ func (a *application) push(w http.ResponseWriter, r *http.Request) {
 		}
 		now := time.Now().UnixMilli()
 		if found && (current.Title != candidate.Title || current.Content != candidate.Content || current.FolderID != candidate.FolderID || current.IsPinned != candidate.IsPinned || current.Format != candidate.Format || !sameDeleted(current.DeletedAt, candidate.DeletedAt)) {
-			_, err = tx.ExecContext(r.Context(), "INSERT INTO note_audit(user_id,note_id,title,content,folder_id,deleted_at,mutation_id,created_at) VALUES(?,?,?,?,?,?,?,?)", u.ID, current.ID, current.Title, current.Content, current.FolderID, current.DeletedAt, current.MutationID, now)
+			err = a.writeNoteAudit(r.Context(), tx, u.ID, current, now)
 			if err != nil {
 				jsonError(w, 500, "INTERNAL_ERROR", "gagal mencatat audit note")
 				return
 			}
 		}
-		_, err = tx.ExecContext(r.Context(), `INSERT INTO notes(user_id,id,title,content,folder_id,created_at,updated_at,deleted_at,mutation_id,revision,server_updated_at,password_hash,is_pinned,format) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,id) DO UPDATE SET title=excluded.title,content=excluded.content,folder_id=excluded.folder_id,created_at=excluded.created_at,updated_at=excluded.updated_at,deleted_at=excluded.deleted_at,mutation_id=excluded.mutation_id,revision=excluded.revision,server_updated_at=excluded.server_updated_at,password_hash=excluded.password_hash,is_pinned=excluded.is_pinned,format=excluded.format`, u.ID, candidate.ID, candidate.Title, candidate.Content, candidate.FolderID, candidate.CreatedAt, candidate.UpdatedAt, candidate.DeletedAt, candidate.MutationID, rev, now, candidate.PasswordHash, candidate.IsPinned, candidate.Format)
+		title, content := candidate.Title, candidate.Content
+		if err = a.noteCipher.transform(false, "notes", u.ID, candidate.ID, &title, &content); err != nil {
+			jsonError(w, 500, "INTERNAL_ERROR", "gagal mengenkripsi note")
+			return
+		}
+		_, err = tx.ExecContext(r.Context(), `INSERT INTO notes(user_id,id,title,content,folder_id,created_at,updated_at,deleted_at,mutation_id,revision,server_updated_at,password_hash,is_pinned,format) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,id) DO UPDATE SET title=excluded.title,content=excluded.content,folder_id=excluded.folder_id,created_at=excluded.created_at,updated_at=excluded.updated_at,deleted_at=excluded.deleted_at,mutation_id=excluded.mutation_id,revision=excluded.revision,server_updated_at=excluded.server_updated_at,password_hash=excluded.password_hash,is_pinned=excluded.is_pinned,format=excluded.format`, u.ID, candidate.ID, title, content, candidate.FolderID, candidate.CreatedAt, candidate.UpdatedAt, candidate.DeletedAt, candidate.MutationID, rev, now, candidate.PasswordHash, candidate.IsPinned, candidate.Format)
 		if err != nil {
 			jsonError(w, 500, "INTERNAL_ERROR", "gagal menyimpan note")
 			return
@@ -1108,7 +1185,7 @@ func (a *application) noteHistory(w http.ResponseWriter, r *http.Request) {
 	if limit < 1 || limit > 100 {
 		limit = 50
 	}
-	rows, err := a.db.QueryContext(r.Context(), `SELECT id,title,content,folder_id,deleted_at,mutation_id,created_at FROM note_audit WHERE user_id=? AND note_id=? AND created_at>=? ORDER BY created_at DESC LIMIT ?`, u.ID, id, time.Now().Add(-auditRetention).UnixMilli(), limit)
+	rows, err := a.db.QueryContext(r.Context(), `SELECT id,title,content,folder_id,deleted_at,mutation_id,created_at,actor FROM note_audit WHERE user_id=? AND note_id=? AND created_at>=? ORDER BY created_at DESC LIMIT ?`, u.ID, id, time.Now().Add(-auditRetention).UnixMilli(), limit)
 	if err != nil {
 		jsonError(w, 503, "DATABASE_UNAVAILABLE", "database tidak tersedia")
 		return
@@ -1122,11 +1199,16 @@ func (a *application) noteHistory(w http.ResponseWriter, r *http.Request) {
 		DeletedAt  *int64 `json:"deleted_at"`
 		MutationID string `json:"mutation_id"`
 		CreatedAt  int64  `json:"created_at"`
+		Actor      string `json:"actor"`
 	}
 	entries := make([]auditEntry, 0)
 	for rows.Next() {
 		var entry auditEntry
-		if err := rows.Scan(&entry.ID, &entry.Title, &entry.Content, &entry.FolderID, &entry.DeletedAt, &entry.MutationID, &entry.CreatedAt); err != nil {
+		if err := rows.Scan(&entry.ID, &entry.Title, &entry.Content, &entry.FolderID, &entry.DeletedAt, &entry.MutationID, &entry.CreatedAt, &entry.Actor); err != nil {
+			jsonError(w, 500, "INTERNAL_ERROR", "gagal membaca audit log")
+			return
+		}
+		if err := a.noteCipher.transform(true, "note_audit", u.ID, strconv.FormatInt(entry.ID, 10), &entry.Title, &entry.Content); err != nil {
 			jsonError(w, 500, "INTERNAL_ERROR", "gagal membaca audit log")
 			return
 		}
@@ -1161,6 +1243,9 @@ func (a *application) pull(w http.ResponseWriter, r *http.Request) {
 	notes := make([]note, 0, limit)
 	for rows.Next() {
 		n, err := scanNote(rows)
+		if err == nil {
+			err = a.noteCipher.transform(true, "notes", u.ID, n.ID, &n.Title, &n.Content)
+		}
 		if err != nil {
 			jsonError(w, 500, "INTERNAL_ERROR", "gagal membaca notes")
 			return
@@ -1209,7 +1294,7 @@ func (a *application) changeNotePassword(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	defer tx.Rollback()
-	_, found, err := getNote(r.Context(), tx, u.ID, noteID)
+	_, found, err := a.getNote(r.Context(), tx, u.ID, noteID)
 	if err != nil {
 		jsonError(w, 500, "INTERNAL_ERROR", "gagal membaca note")
 		return
@@ -1258,7 +1343,7 @@ func (a *application) unlockNote(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, 400, "BAD_JSON", "request password tidak valid")
 		return
 	}
-	n, found, err := getNote(r.Context(), a.db, u.ID, noteID)
+	n, found, err := a.getNote(r.Context(), a.db, u.ID, noteID)
 	if err != nil {
 		jsonError(w, 500, "INTERNAL_ERROR", "gagal membaca note")
 		return
@@ -1281,7 +1366,7 @@ func (a *application) requestPasswordReset(w http.ResponseWriter, r *http.Reques
 		jsonError(w, 503, "EMAIL_NOT_CONFIGURED", "email reset belum dikonfigurasi")
 		return
 	}
-	_, found, err := getNote(r.Context(), a.db, u.ID, noteID)
+	_, found, err := a.getNote(r.Context(), a.db, u.ID, noteID)
 	if err != nil {
 		jsonError(w, 500, "INTERNAL_ERROR", "gagal membaca note")
 		return
@@ -1495,7 +1580,7 @@ func scanNote(s rowScanner) (note, error) {
 	}
 	return n, err
 }
-func getNote(ctx context.Context, q interface {
+func (a *application) getNote(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, userID, id string) (note, bool, error) {
 	var n note
@@ -1508,6 +1593,9 @@ func getNote(ctx context.Context, q interface {
 		n.DeletedAt = &d.Int64
 	}
 	n.IsLocked = n.PasswordHash != ""
+	if err == nil {
+		err = a.noteCipher.transform(true, "notes", userID, id, &n.Title, &n.Content)
+	}
 	return n, true, err
 }
 

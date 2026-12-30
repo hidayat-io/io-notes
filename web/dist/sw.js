@@ -1,5 +1,5 @@
-const CACHE = 'io-notes-shell-v72';
-const ASSETS = ['/', '/index.html', '/config.js', '/app.css?v=72', '/app.js?v=72', '/md.css?v=72', '/md.js?v=72', '/manifest.webmanifest?v=72', '/icon-note-192.png', '/icon-note-512.png', '/icon-note-maskable-512.png', '/favicon-io-notes.png'];
+const CACHE = 'io-notes-shell-v73';
+const ASSETS = ['/', '/index.html', '/config.js', '/app.css?v=73', '/app.js?v=73', '/md.css?v=73', '/md.js?v=73', '/manifest.webmanifest?v=73', '/icon-note-192.png', '/icon-note-512.png', '/icon-note-maskable-512.png', '/favicon-io-notes.png'];
 const ASSET_PATHS = new Set(['/app.css', '/app.js', '/md.css', '/md.js', '/manifest.webmanifest', '/icon-note-192.png', '/icon-note-512.png', '/icon-note-maskable-512.png', '/favicon-io-notes.png', '/favicon.ico', '/icon.svg']);
 
 self.addEventListener('install', (e) => {
@@ -39,7 +39,7 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   const u = new URL(e.request.url);
   if (u.origin !== self.location.origin) return;
-  if (u.pathname.startsWith('/api/') || u.pathname === '/sw.js') return;
+  if (u.pathname.startsWith('/api/') || u.pathname === '/mcp' || u.pathname === '/sw.js') return;
 
   // The app is hash-routed, so every launch requests "/". Serve the cached shell
   // without asking the network: it only references versioned assets, and a new
