@@ -2,6 +2,7 @@
 /build/
 /litenotes
 /litenotes-arm64
+/local-backups/
 
 # Local config / env / secrets (never commit real keys)
 /.env
@@ -11,6 +12,7 @@ deploy/*.env.*
 
 # Agent/planner internal state (not part of the repo)
 /.omo/
+/.commandcode/
 
 # Cloudflare tunnel config — exposes internal hostname/port topology
 deploy/papandayan-cloudflared.yml
